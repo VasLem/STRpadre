@@ -55,8 +55,7 @@ workflow STRpadre {
     strkitConfig = file(params.strkit_config, checkIfExists: true)
     medakaConfig = file(params.medaka_config, checkIfExists: true)
     consensusConfig = file(params.consensus_config, checkIfExists: true)
-    caller_config_validation_schema = file(params.caller_config_validation_schema, checkIfExists: true)
-    consensus_config_validation_schema = file(params.consensus_config_validation_schema, checkIfExists: true)
+    schemas_dir = file(params.schemas_dir, checkIfExists: true)
     CATALOG_ADAPTER(locus_manifest.combine(reference_fai)
         .map { manifest, referenceFai -> tuple(manifest, referenceFai, 'trgt,longtr,atarva,strdust,strkit,medaka') }, outdir)
     catalogAssets = CATALOG_ADAPTER.out.catalogs.map { catalogDir ->
@@ -74,7 +73,7 @@ workflow STRpadre {
         .map { trgtCatalog, longtrCatalog, atarvaCatalog, atarvaCatalogIndex, strdustCatalog, strkitCatalog, medakaCatalog, sampleSheet, referencePath, referenceFai, manifest ->
         tuple(
             sampleSheet, referencePath, referenceFai, manifest,
-            caller_config_validation_schema, consensus_config_validation_schema,
+            schemas_dir,
             trgtConfig, trgtCatalog, longtrConfig, longtrCatalog,
             atarvaConfig, atarvaCatalog, atarvaCatalogIndex,
             strdustConfig, strdustCatalog, strkitConfig, strkitCatalog, medakaConfig, medakaCatalog, consensusConfig, callers.join(',')

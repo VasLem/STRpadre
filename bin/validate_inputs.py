@@ -61,8 +61,9 @@ def load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-def validate_schema(data: dict[str, Any], schema_name: str, source: Path) -> None:
-    schema_path = Path(__file__).resolve().parents[1] / "schemas" / schema_name
+
+def validate_schema(data: dict[str, Any], schema_name: str, source: Path, schemas_dir: Path = None) -> None:
+    schema_path = schemas_dir / schema_name
     try:
         jsonschema.Draft202012Validator(json.loads(schema_path.read_text())).validate(data)
     except (OSError, json.JSONDecodeError, jsonschema.ValidationError) as exc:
@@ -175,9 +176,10 @@ def valid_additional_args(caller: str, args: list[str]) -> None:
             fail(f"{caller}: additional_args may not replace workflow-owned input/output argument {token}")
 
 
-def validate_caller_config(caller: str, config_path: Path, expected_catalog: Path) -> dict[str, Any]:
+
+def validate_caller_config(caller: str, config_path: Path, expected_catalog: Path, schemas_dir: Path) -> dict[str, Any]:
     cfg = load_yaml(config_path)
-    validate_schema(cfg, "caller.schema.json", config_path)
+    validate_schema(cfg, "caller.schema.json", config_path, schemas_dir=Path(schemas_dir))
     if cfg["caller"] != caller:
         fail(f"{config_path}: caller must be {caller}")
     if set(cfg["platforms"]) != PLATFORMS[caller]:
@@ -408,6 +410,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--medaka-catalog")
     parser.add_argument("--strkit-config")
     parser.add_argument("--strkit-catalog")
+    parser.add_argument("--schemas-dir", type=Path, default=Path(__file__).resolve().parents[1] / "schemas")
     parser.add_argument("--callers", required=True)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--staged-alignment-dir", type=Path)
@@ -438,7 +441,7 @@ def main() -> int:
                     if caller in callers or cfg_path or bed_path:
                         fail(f"{caller} requires --{caller}-config and --{caller}-catalog")
                     continue
-            config = validate_caller_config(caller, Path(getattr(args, f"{caller}_config")), Path(getattr(args, f"{caller}_catalog")))
+            config = validate_caller_config(caller, Path(getattr(args, f"{caller}_config")), Path(getattr(args, f"{caller}_catalog")), schemas_dir = args.schemas_dir)
             configs[caller] = config
             if caller == "atarva":
                 catalog_index = Path(args.atarva_catalog_index)
@@ -451,7 +454,7 @@ def main() -> int:
                     fail(f"{sample['sample_id']}: Medaka Tandem requires sex (male/XY or female/XX)")
         validate_sex_aware_samples(samples, loci, configs, callers, build)
         consensus = load_yaml(Path(args.consensus_config))
-        validate_schema(consensus, "consensus.schema.json", Path(args.consensus_config))
+        validate_schema(consensus, "consensus.schema.json", Path(args.consensus_config), schemas_dir=Path(args.schemas_dir))
         eligible = {row["sample_id"]: [caller for caller in callers if row["platform"] in PLATFORMS[caller]] for row in samples}
         write_outputs(Path(args.output_dir), mappings, {"status": "valid", "callers": callers, "reference_build": build, "samples": [{"sample_id": row["sample_id"], "platform": row["platform"], "eligible_callers": eligible[row["sample_id"]]} for row in samples], "catalog_locus_counts": {caller: len([mapping for mapping in mappings if mapping["caller"] == caller]) for caller in CALLERS}})
     except ValidationError as exc:

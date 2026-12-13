@@ -6,7 +6,7 @@ process VALIDATE_INPUTS {
 
     input:
     tuple path(samplesheet), path(reference), path(reference_fai), path(manifest),
-          path(caller_config_validation_schema, name: 'schemas/caller.schema.json'), path(consensus_config_validation_schema, name: 'schemas/consensus.schema.json'),
+          path(schemas_dir, name: 'schemas'),
           path(trgt_config, name: 'configs/trgt.yml'), path(trgt_catalog), path(longtr_config, name: 'configs/longtr.yml'), path(longtr_catalog),
           path(atarva_config, name: 'configs/atarva.yml'), path(atarva_catalog), path(atarva_catalog_index),
           path(strdust_config, name: 'configs/strdust.yml'), path(strdust_catalog),
@@ -30,7 +30,8 @@ process VALIDATE_INPUTS {
       --strdust-config '${strdust_config}' --strdust-catalog '${strdust_catalog}' \\
       --strkit-config '${strkit_config}' --strkit-catalog '${strkit_catalog}' \\
       --medaka-config '${medaka_config}' --medaka-catalog '${medaka_catalog}' \\
-      --consensus-config '${consensus_config}' --output-dir validated --staged-alignment-dir .
+      --consensus-config '${consensus_config}' --schemas-dir '${schemas_dir}' \\
+      --output-dir validated --staged-alignment-dir .
     cp validated/versions.yml versions.yml
     """
 
