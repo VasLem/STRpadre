@@ -45,6 +45,7 @@ workflow STRpadre {
     outdir
 
     main:
+    callers = normalizeCallers(callers)
     referenceAssets = reference.combine(reference_fai)
     trgtConfig = file(params.trgt_config, checkIfExists: true)
     longtrConfig = file(params.longtr_config, checkIfExists: true)
