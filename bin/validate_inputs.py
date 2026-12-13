@@ -260,9 +260,9 @@ def canonical_motif(motif: str) -> str:
     return min(motif[index:] + motif[:index] for index in range(len(motif)))
 
 
-def find_locus(loci: dict[str, dict[str, str]], caller: str, native_id: str | None, contig: str, start: int, end: int, motif: str | None) -> dict[str, str]:
+def find_locus(by_id: dict[str, list[dict[str, str]]], by_coordinates: dict[tuple[str, int, int], list[dict[str, str]]], caller: str, native_id: str | None, contig: str, start: int, end: int, motif: str | None) -> dict[str, str]:
     if native_id:
-        matches = [row for row in loci.values() if row.get(f"{caller}_id") == native_id or row["locus_id"] == native_id]
+        matches = by_id.get(native_id, [])
         if len(matches) == 1:
             row = matches[0]
             if row["chr"] != contig or int(row["start"]) != start or int(row["end"]) != end:
@@ -272,7 +272,7 @@ def find_locus(loci: dict[str, dict[str, str]], caller: str, native_id: str | No
             return row
         if len(matches) > 1:
             fail(f"{caller} native ID {native_id} maps to multiple canonical loci")
-    matches = [row for row in loci.values() if row["chr"] == contig and int(row["start"]) == start and int(row["end"]) == end]
+    matches = by_coordinates.get((contig, start, end), [])
     if motif:
         matches = [row for row in matches if canonical_motif(row["primary_motif"]) == canonical_motif(motif)]
     if len(matches) != 1:
@@ -289,6 +289,13 @@ def noncomment_lines(path: Path) -> Iterable[list[str]]:
 
 
 def catalog_records(caller: str, path: Path, loci: dict[str, dict[str, str]]) -> list[dict[str, str]]:
+    by_id: dict[str, list[dict[str, str]]] = {}
+    by_coordinates: dict[tuple[str, int, int], list[dict[str, str]]] = {}
+    for row in loci.values():
+        for native_id in {row["locus_id"], row.get(f"{caller}_id")} - {None, ""}:
+            by_id.setdefault(native_id, []).append(row)
+        key = (row["chr"], int(row["start"]), int(row["end"]))
+        by_coordinates.setdefault(key, []).append(row)
     records: list[dict[str, str]] = []
     for fields in noncomment_lines(path):
         if caller == "trgt":
@@ -321,7 +328,7 @@ def catalog_records(caller: str, path: Path, loci: dict[str, dict[str, str]]) ->
             if len(fields) < 3:
                 fail(f"{caller} catalog requires BED columns chrom, start, end")
             contig, start, end, native_id, motif = fields[0], int(fields[1]), int(fields[2]), None, None
-        row = find_locus(loci, caller, native_id, contig, start, end, motif)
+        row = find_locus(by_id, by_coordinates, caller, native_id, contig, start, end, motif)
         if caller == "medaka":
             native_id = f"{contig}_{start}_{end}"
         records.append({"canonical_locus_id": row["locus_id"], "caller": caller, "native_locus_id": native_id or f"{contig}:{start + 1}-{end}", "chr": contig, "start": str(start), "end": str(end), "motif": motif or row["primary_motif"]})
