@@ -46,7 +46,8 @@ workflow STRpadre {
 
     main:
     callers = normalizeCallers(callers)
-    referenceAssets = reference.combine(reference_fai)
+    // Cache the shared pair before process setup can delay its consumers.
+    referenceAssets = reference.combine(reference_fai).first()
     trgtConfig = file(params.trgt_config, checkIfExists: true)
     longtrConfig = file(params.longtr_config, checkIfExists: true)
     atarvaConfig = file(params.atarva_config, checkIfExists: true)
