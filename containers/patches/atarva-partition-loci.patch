@@ -1,0 +1,73 @@
+--- a/ATARVA/baseline.py
++++ b/ATARVA/baseline.py
+@@ -165,9 +165,11 @@
+         total_loci = 0
+         for row in tbx.fetch(Chrom, Start[0], End[1]):
+             row = row.split('\t')
+-            if (total_loci == 0) and (int(row[2]) != Start[1]): continue
++            coordinate = (int(row[1]), int(row[2]))
++            if coordinate < tuple(Start): continue
++            if coordinate > tuple(End): break
+             total_loci += 1
+-            if End[0] == int(row[1]):
++            if coordinate == tuple(End):
+                 tot_loci_list.append(total_loci)
+                 whole_loci += total_loci
+                 break
+@@ -290,14 +292,10 @@
+ 
+                 same_read_loci.append((locus_start, locus_end))
+ 
+-                if (locus_start>=Start[0]) and (locus_end<=End[1]):
+-                    if locus_start==Start[0]:
+-                        if locus_end==Start[1]: pass
+-                        else: continue
+-                    pass
+-                elif locus_start<Start[0]:
+-                    continue
+-                elif locus_start>=End[0]: break
++                # Assign each locus to its catalog partition, including nested loci.
++                coordinate = (locus_start, locus_end)
++                if coordinate < tuple(Start): continue
++                if coordinate > tuple(End): break
+                 
+ 
+                 passed_loci = False # if the loci passed in normal or amplicon mode, then write it in global variables
+@@ -538,9 +536,11 @@
+         total_loci = 0
+         for row in tbx.fetch(Chrom, Start[0], End[1]):
+             row = row.split('\t')
+-            if (total_loci == 0) and (int(row[2]) != Start[1]): continue
++            coordinate = (int(row[1]), int(row[2]))
++            if coordinate < tuple(Start): continue
++            if coordinate > tuple(End): break
+             total_loci += 1
+-            if End[0] == int(row[1]):
++            if coordinate == tuple(End):
+                 tot_loci_list.append(total_loci)
+                 whole_loci += total_loci
+                 break
+@@ -565,14 +565,10 @@
+             locus_start = int(row[1]);  locus_end = int(row[2]); locus_len = locus_end-locus_start
+ 
+ 
+-            if (locus_start>=Start[0]) and (locus_end<=End[1]):
+-                if locus_start==Start[0]:
+-                    if locus_end==Start[1]: pass
+-                    else: continue
+-                pass
+-            elif locus_start<Start[0]:
+-                continue
+-            elif locus_start>=End[0]: break
++            # Assign each locus to its catalog partition, including nested loci.
++            coordinate = (locus_start, locus_end)
++            if coordinate < tuple(Start): continue
++            if coordinate > tuple(End): break
+ 
+             global_snp_positions = dict()       # tracking the encountered SNPs
+             global_read_variations = {}         # tracking the variations on each read
+--- a/ATARVA/version.py
++++ b/ATARVA/version.py
+@@ -1 +1 @@
+-__version__ = "0.7.1"
++__version__ = "0.7.1+strpadre.1"
