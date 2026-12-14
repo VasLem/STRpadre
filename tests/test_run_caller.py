@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import gzip
+import os
+import subprocess
+import sys
 
 from argparse import Namespace
 from pathlib import Path
+
+import pytest
 
 import run_caller
 
@@ -35,6 +40,32 @@ def test_longtr_can_use_read_group_library_tags() -> None:
     command = longtr_command({"use_lb_tags": True})
     assert "--lib-from-samp" not in command
     assert "--bam-samps" not in command
+
+
+@pytest.mark.parametrize(("failure", "expected"), [("kill", 137), ("term", 143), ("exit2", 1)])
+def test_native_signal_status_reaches_the_executor(tmp_path, failure, expected):
+    native = tmp_path / "STRdust"
+    native.write_text(
+        "#!/usr/bin/env python3\nimport os, signal, sys\n"
+        "if '--version' in sys.argv:\n    print('STRdust 0.20.0')\n"
+        f"elif {failure!r} == 'exit2':\n    sys.exit(2)\n"
+        f"else:\n    os.kill(os.getpid(), signal.SIGKILL if {failure!r} == 'kill' else signal.SIGTERM)\n"
+    )
+    native.chmod(0o755)
+    alignment, index, reference = (tmp_path / name for name in ("reads.bam", "reads.bam.bai", "ref.fa"))
+    for path in (alignment, index, reference):
+        path.touch()
+    catalog = tmp_path / "catalog.bed"
+    catalog.write_text("chr1\t100\t130\n")
+    root = Path(__file__).parents[1]
+    result = subprocess.run([sys.executable, str(root / "bin/run_caller.py"),
+        "--caller", "strdust", "--sample-id", "S1", "--platform", "ont",
+        "--alignment", str(alignment), "--alignment-index", str(index), "--reference", str(reference),
+        "--catalog", str(catalog), "--config", str(root / "configs/strdust.yml"),
+        "--sex", "female", "--output-dir", str(tmp_path / "native")],
+        capture_output=True, text=True, env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]})
+    assert result.returncode == expected, result.stderr
+    assert result.stderr.startswith("CALLER FAILURE [strdust/S1]:")
 
 def test_longtr_missing_dflankindel_header_is_repaired(tmp_path: Path) -> None:
     raw_vcf = tmp_path / "calls.original.vcf.gz"

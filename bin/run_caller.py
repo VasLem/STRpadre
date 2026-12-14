@@ -425,6 +425,8 @@ def main() -> int:
         (ns.output_dir / "versions.yml").write_text(yaml.safe_dump({"caller": ns.caller, "configured_version": config["tool_version"], "executable_probe": probe_command, "executable_output": actual_version, "bcftools": command_output(["bcftools", "--version"]).splitlines()[0], "tabix": command_output(["tabix", "--version"]).splitlines()[0]}, sort_keys=False))
     except (CallerError, OSError, subprocess.CalledProcessError) as exc:
         print(f"CALLER FAILURE [{ns.caller}/{ns.sample_id}]: {exc}", file=sys.stderr)
+        if isinstance(exc, subprocess.CalledProcessError) and exc.returncode < 0:
+            return 128 - exc.returncode
         return 1
     return 0
 
