@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import build_consensus
 
 
@@ -97,3 +99,45 @@ def test_consensus_vcf_is_sorted_when_manifest_is_not(tmp_path: Path) -> None:
         ("chr1", 101, "L_LOW"), ("chr1", 1001, "L_HIGH"), ("chr2", 11, "L_CHR2"),
         ("chr10", 11, "L_CHR10"), ("chrX", 11, "L_X"),
     ]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux address-space limits")
+def test_cohort_tables_fit_bounded_memory(tmp_path: Path) -> None:
+    import resource
+
+    locus_count, sample_count = 5000, 8
+    manifest = tmp_path / "manifest.tsv"
+    with manifest.open("w") as handle:
+        handle.write("locus_id\tchr\tstart\tend\tcoordinate_system\treference_build\tprimary_motif\n")
+        for index in range(locus_count):
+            handle.write(f"L{index}\tchr1\t{index * 100}\t{index * 100 + 30}\t0-based-half-open\ttest-build\tCAG\n")
+    samples = tmp_path / "samples.csv"
+    samples.write_text("sample_id,platform\n" + "".join(f"S{index},ont\n" for index in range(sample_count)))
+    normalized = tmp_path / "multiple_samples.tsv.gz"
+    with gzip.open(normalized, "wt", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=sorted(build_consensus.REQUIRED_NORMALIZED), delimiter="\t")
+        writer.writeheader()
+        for sample in range(sample_count):
+            for index in range(locus_count):
+                for caller in ("longtr", "atarva"):
+                    writer.writerow({"sample_id": f"S{sample}", "platform": "ont", "canonical_locus_id": f"L{index}",
+                        "chr": "chr1", "canonical_start": str(index * 100), "canonical_end": str(index * 100 + 30),
+                        "reference_build": "test-build", "motif": "CAG", "caller": caller, "call_status": "valid_call",
+                        "allele1_length_bp": "30", "allele2_length_bp": "33", "allele1_copy_number": "10", "allele2_copy_number": "11",
+                        "read_support_allele1": "10", "read_support_allele2": "10", "source_vcf": f"S{sample}.{caller}.vcf.gz"})
+
+    def limit_memory():
+        resource.setrlimit(resource.RLIMIT_AS, (128 * 1024**2, 128 * 1024**2))
+
+    output = tmp_path / "out"
+    result = subprocess.run([sys.executable, str(ROOT / "bin" / "build_consensus.py"),
+        "--normalized-files", str(normalized), "--locus-manifest", str(manifest), "--samplesheet", str(samples),
+        "--config", str(ROOT / "configs" / "consensus.yml"), "--callers", "longtr,atarva,strdust,medaka",
+        "--output-dir", str(output)], capture_output=True, text=True, preexec_fn=limit_memory)
+    assert result.returncode == 0, result.stderr
+    with gzip.open(output / "consensus.tsv.gz", "rt") as handle:
+        assert sum(1 for _ in csv.DictReader(handle, delimiter="\t")) == locus_count * sample_count
+    with gzip.open(output / "caller_matrix.tsv.gz", "rt") as handle:
+        assert sum(1 for _ in csv.DictReader(handle, delimiter="\t")) == locus_count * sample_count * 4
+    with (output / "consensus.vcf").open() as handle:
+        assert sum(not line.startswith("#") for line in handle) == locus_count

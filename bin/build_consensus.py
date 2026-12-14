@@ -9,6 +9,9 @@ import hashlib
 import json
 import math
 import statistics
+import sqlite3
+import tempfile
+from contextlib import ExitStack, closing
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -123,12 +126,13 @@ def load_samples(path: Path) -> list[dict[str, str]]:
     return rows
 
 
-def read_normalized(path: Path) -> list[dict[str, str]]:
+def read_normalized(path: Path) -> Iterable[dict[str, str]]:
     with gzip.open(path, "rt", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         if not reader.fieldnames or not REQUIRED_NORMALIZED.issubset(reader.fieldnames):
             raise ConsensusError(f"Normalized call file has unsupported schema: {path}")
-        return [{key: (value or MISSING) for key, value in row.items()} for row in reader]
+        for row in reader:
+            yield {key: (value or MISSING) for key, value in row.items()}
 
 
 def sha256(path: Path) -> str:
@@ -245,6 +249,16 @@ def vcf_header(samples: list[str]) -> str:
     ]) + "\n"
 
 
+def vcf_sample_value(result: dict[str, str]) -> str:
+    fields = []
+    for first, second in (("consensus_allele1_length_bp", "consensus_allele2_length_bp"),
+                          ("consensus_allele1_copy_number", "consensus_allele2_copy_number"),
+                          ("allele1_supporting_callers", "allele2_supporting_callers"),
+                          ("allele1_length_range_bp", "allele2_length_range_bp")):
+        fields.append(result[first] + ("," + result[second] if result[second] != MISSING else ""))
+    return ":".join(["./.", *fields, result["consensus_status"]])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--normalized-files", nargs="*", type=Path, default=[])
@@ -259,85 +273,104 @@ def main() -> int:
         callers = [value.strip() for value in args.callers.split(",") if value.strip()]
         if not callers or len(callers) != len(set(callers)) or set(callers) - set(PLATFORMS):
             raise ConsensusError("Invalid selected caller list")
-        loci, build = load_manifest(args.locus_manifest)
-        samples = load_samples(args.samplesheet)
-        rows = [row for path in args.normalized_files for row in read_normalized(path)]
-        seen = set()
-        for row in rows:
-            key = (row["sample_id"], row["caller"], row["canonical_locus_id"])
-            if key in seen:
-                raise ConsensusError(f"Duplicate normalized call for {key}")
-            seen.add(key)
-            if row["canonical_locus_id"] not in loci or row["reference_build"] != build:
-                raise ConsensusError(f"Call lacks canonical build/locus compatibility: {key}")
-            locus = loci[row["canonical_locus_id"]]
-            if row["chr"] != locus["chr"] or int(row["canonical_start"]) != int(locus["start"]) or int(row["canonical_end"]) != int(locus["end"]):
-                raise ConsensusError(f"Coordinate mismatch for {key}")
-            if canonical_motif(row["motif"], config["motif_equivalence"]) != canonical_motif(locus["primary_motif"], config["motif_equivalence"]):
-                raise ConsensusError(f"Motif mismatch for {key}")
-        by_key = {(row["sample_id"], row["caller"], row["canonical_locus_id"]): row for row in rows}
-        matrix_rows, consensus_rows, discordant_rows = [], [], []
-        summaries: dict[str, Counter] = defaultdict(Counter)
-        per_sample_locus: dict[tuple[str, str], dict[str, Any]] = {}
-        for sample in samples:
-            for locus_id, locus in loci.items():
-                selected_rows = []
-                caller_statuses = []
-                for caller in callers:
-                    key = (sample["sample_id"], caller, locus_id)
-                    row = by_key.get(key)
-                    if caller not in callers:
-                        status, contributes = "not_selected", False
-                    elif sample["platform"] not in PLATFORMS[caller]:
-                        status, contributes = "not_applicable_to_platform", False
-                    elif row is None:
-                        status, contributes = "missing_locus", False
-                    else:
-                        contributes, status = eligible_record(row, config)
-                        selected_rows.append(row)
-                    matrix_rows.append({"sample_id": sample["sample_id"], "platform": sample["platform"], "canonical_locus_id": locus_id, "caller": caller, "caller_status": status, "contributes": str(contributes).lower(), "allele1_length_bp": row["allele1_length_bp"] if row else MISSING, "allele2_length_bp": row["allele2_length_bp"] if row else MISSING, "source_vcf": row["source_vcf"] if row else MISSING})
-                    caller_statuses.append(status)
-                outcome = consensus_for_rows(selected_rows, config)
-                copies = consensus_copy_numbers(outcome["contributors"], locus["primary_motif"], len(outcome["alleles"]))
-                ranges = [f"{display_number(low)}-{display_number(high)}" for low, high in outcome["ranges"]]
-                row = {"sample_id": sample["sample_id"], "platform": sample["platform"], "canonical_locus_id": locus_id, "chr": locus["chr"], "start": locus["start"], "end": locus["end"], "motif": locus["primary_motif"], "consensus_status": outcome["status"], "consensus_allele1_length_bp": display_number(outcome["alleles"][0]) if outcome["alleles"] else MISSING, "consensus_allele2_length_bp": display_number(outcome["alleles"][1]) if len(outcome["alleles"]) > 1 else MISSING, "consensus_allele1_copy_number": copies[0] if copies else MISSING, "consensus_allele2_copy_number": copies[1] if len(copies) > 1 else MISSING, "allele1_supporting_callers": str(outcome["support"][0]) if outcome["support"] else MISSING, "allele2_supporting_callers": str(outcome["support"][1]) if len(outcome["support"]) > 1 else MISSING, "allele1_length_range_bp": ranges[0] if ranges else MISSING, "allele2_length_range_bp": ranges[1] if len(ranges) > 1 else MISSING, "number_eligible_callers": str(outcome["eligible"]), "number_callers_producing_call": str(outcome["called"]), "contributing_callers": ",".join(sorted({item["caller"] for item in outcome["contributors"]})) or MISSING, "discordance_reasons": ";".join(outcome["reasons"]) or MISSING, "caller_statuses": ";".join(f"{caller}:{status}" for caller, status in zip(callers, caller_statuses))}
-                consensus_rows.append(row)
-                per_sample_locus[(sample["sample_id"], locus_id)] = row
-                summaries[locus_id][outcome["status"]] += 1
-                if outcome["status"] not in {"concordant", "no_consensus"}:
-                    discordant_rows.append(row)
-        args.output_dir.mkdir(parents=True, exist_ok=True)
-        consensus_columns = list(consensus_rows[0]) if consensus_rows else ["sample_id", "canonical_locus_id", "consensus_status"]
-        write_gzip_tsv(args.output_dir / "consensus.tsv.gz", consensus_columns, consensus_rows)
-        write_gzip_tsv(args.output_dir / "caller_matrix.tsv.gz", ["sample_id", "platform", "canonical_locus_id", "caller", "caller_status", "contributes", "allele1_length_bp", "allele2_length_bp", "source_vcf"], matrix_rows)
-        write_gzip_tsv(args.output_dir / "discordant_calls.tsv.gz", consensus_columns, discordant_rows)
-        locus_summary_rows = [{"canonical_locus_id": locus_id, "chr": loci[locus_id]["chr"], "start": loci[locus_id]["start"], "end": loci[locus_id]["end"], "motif": loci[locus_id]["primary_motif"], "concordant": count["concordant"], "discordant": count["discordant"], "insufficient_support": count["insufficient_support"], "no_consensus": count["no_consensus"], "ploidy_mismatch": count["ploidy_mismatch"]} for locus_id, count in sorted(summaries.items())]
-        write_gzip_tsv(args.output_dir / "locus_summary.tsv.gz", list(locus_summary_rows[0]) if locus_summary_rows else ["canonical_locus_id"], locus_summary_rows)
-        with (args.output_dir / "consensus.vcf").open("w") as vcf:
-            sample_ids = [sample["sample_id"] for sample in samples]
-            vcf.write(vcf_header(sample_ids))
-            for locus_id, locus in sorted(loci.items(), key=lambda item: vcf_locus_sort_key(item[1])):
-                sample_values, statuses, contributors, eligible, called = [], [], set(), 0, 0
-                for sample in samples:
-                    result = per_sample_locus[(sample["sample_id"], locus_id)]
-                    alleles = [result["consensus_allele1_length_bp"]] + ([] if result["consensus_allele2_length_bp"] == MISSING else [result["consensus_allele2_length_bp"]])
-                    copies = [result["consensus_allele1_copy_number"]] + ([] if result["consensus_allele2_copy_number"] == MISSING else [result["consensus_allele2_copy_number"]])
-                    supports = [result["allele1_supporting_callers"]] + ([] if result["allele2_supporting_callers"] == MISSING else [result["allele2_supporting_callers"]])
-                    ranges = [result["allele1_length_range_bp"]] + ([] if result["allele2_length_range_bp"] == MISSING else [result["allele2_length_range_bp"]])
-                    sample_values.append(":".join(["./.", ",".join(alleles), ",".join(copies), ",".join(supports), ",".join(ranges), result["consensus_status"]]))
-                    statuses.append(result["consensus_status"])
-                    contributors.update([] if result["contributing_callers"] == MISSING else result["contributing_callers"].split(","))
-                    eligible += int(result["number_eligible_callers"])
-                    called += int(result["number_callers_producing_call"])
-                summary_status = "concordant" if set(statuses) == {"concordant"} else "mixed"
-                info = f"END={locus['end']};MOTIF={locus['primary_motif']};CALLERS={','.join(sorted(contributors)) or '.'};NELIG={eligible};NCALL={called};CSTATUS={summary_status}"
-                vcf.write("\t".join([locus["chr"], str(int(locus["start"]) + 1), locus_id, "N", "<STR>", ".", "PASS", info, "GT:AL:CN:SC:DS:CS", *sample_values]) + "\n")
-        provenance = {"reference_build": build, "selected_callers": callers, "consensus_config": config, "normalization_inputs": [{"path": str(path), "sha256": sha256(path)} for path in args.normalized_files], "algorithm": {"diploid_assignment": "minimum total absolute allele-length difference with direct-order tie break", "statistic": config["consensus_statistic"], "sequence_consensus": "disabled; caller sequence representations are not declared comparable"}}
-        (args.output_dir / "provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
-        status_counts = Counter(row["consensus_status"] for row in consensus_rows)
-        (args.output_dir / "qc_report.md").write_text("# STRpadre consensus QC\n\n" + f"- Samples: {len(samples)}\n- Canonical loci: {len(loci)}\n- Selected callers: {', '.join(callers)}\n- Consensus statuses: {dict(sorted(status_counts.items()))}\n- Sequence-level consensus: disabled; see companion TSV for caller-specific sequences.\n")
-        (args.output_dir / "versions.yml").write_text(yaml.safe_dump({"consensus": {"script": "build_consensus.py", "algorithm_version": "1.0.0", "python": sys.version.split()[0]}}, sort_keys=False))
-    except (OSError, KeyError, TypeError, ValueError, ConsensusError) as exc:
+        with tempfile.TemporaryDirectory(prefix="strpadre-consensus-") as temporary, \
+                closing(sqlite3.connect(Path(temporary) / "calls.sqlite")) as database, ExitStack() as stack:
+            loci, build = load_manifest(args.locus_manifest)
+            samples = load_samples(args.samplesheet)
+            database.execute("PRAGMA journal_mode = OFF")
+            database.execute("PRAGMA synchronous = OFF")
+            database.execute("CREATE TABLE normalized (sample TEXT, caller TEXT, locus TEXT, payload TEXT, PRIMARY KEY (sample, caller, locus)) WITHOUT ROWID")
+            database.execute("CREATE TABLE vcf_values (locus TEXT, sample TEXT, payload TEXT, PRIMARY KEY (locus, sample)) WITHOUT ROWID")
+            for path in args.normalized_files:
+                for row in read_normalized(path):
+                    key = (row["sample_id"], row["caller"], row["canonical_locus_id"])
+                    try:
+                        database.execute("INSERT INTO normalized VALUES (?, ?, ?, ?)", (*key, json.dumps(row)))
+                    except sqlite3.IntegrityError as exc:
+                        raise ConsensusError(f"Duplicate normalized call for {key}") from exc
+                    if row["canonical_locus_id"] not in loci or row["reference_build"] != build:
+                        raise ConsensusError(f"Call lacks canonical build/locus compatibility: {key}")
+                    locus = loci[row["canonical_locus_id"]]
+                    if row["chr"] != locus["chr"] or int(row["canonical_start"]) != int(locus["start"]) or int(row["canonical_end"]) != int(locus["end"]):
+                        raise ConsensusError(f"Coordinate mismatch for {key}")
+                    if canonical_motif(row["motif"], config["motif_equivalence"]) != canonical_motif(locus["primary_motif"], config["motif_equivalence"]):
+                        raise ConsensusError(f"Motif mismatch for {key}")
+            database.commit()
+            args.output_dir.mkdir(parents=True, exist_ok=True)
+            matrix_columns = ["sample_id", "platform", "canonical_locus_id", "caller", "caller_status", "contributes", "allele1_length_bp", "allele2_length_bp", "source_vcf"]
+            matrix_handle = stack.enter_context(gzip.open(args.output_dir / "caller_matrix.tsv.gz", "wt", newline=""))
+            matrix_writer = csv.DictWriter(matrix_handle, fieldnames=matrix_columns, delimiter="\t", lineterminator="\n")
+            matrix_writer.writeheader()
+            consensus_handle = stack.enter_context(gzip.open(args.output_dir / "consensus.tsv.gz", "wt", newline=""))
+            discordant_handle = stack.enter_context(gzip.open(args.output_dir / "discordant_calls.tsv.gz", "wt", newline=""))
+            consensus_writer = discordant_writer = None
+            status_counts = Counter()
+            summaries: dict[str, Counter] = defaultdict(Counter)
+            for sample in samples:
+                # Keep only one sample's calls in memory; cohort tables stay on scratch disk.
+                by_key = {(sample["sample_id"], caller, locus_id): json.loads(payload)
+                          for caller, locus_id, payload in database.execute(
+                              "SELECT caller, locus, payload FROM normalized WHERE sample = ?", (sample["sample_id"],))}
+                for locus_id, locus in loci.items():
+                    selected_rows = []
+                    caller_statuses = []
+                    for caller in callers:
+                        key = (sample["sample_id"], caller, locus_id)
+                        row = by_key.get(key)
+                        if caller not in callers:
+                            status, contributes = "not_selected", False
+                        elif sample["platform"] not in PLATFORMS[caller]:
+                            status, contributes = "not_applicable_to_platform", False
+                        elif row is None:
+                            status, contributes = "missing_locus", False
+                        else:
+                            contributes, status = eligible_record(row, config)
+                            selected_rows.append(row)
+                        matrix_writer.writerow({"sample_id": sample["sample_id"], "platform": sample["platform"], "canonical_locus_id": locus_id, "caller": caller, "caller_status": status, "contributes": str(contributes).lower(), "allele1_length_bp": row["allele1_length_bp"] if row else MISSING, "allele2_length_bp": row["allele2_length_bp"] if row else MISSING, "source_vcf": row["source_vcf"] if row else MISSING})
+                        caller_statuses.append(status)
+                    outcome = consensus_for_rows(selected_rows, config)
+                    copies = consensus_copy_numbers(outcome["contributors"], locus["primary_motif"], len(outcome["alleles"]))
+                    ranges = [f"{display_number(low)}-{display_number(high)}" for low, high in outcome["ranges"]]
+                    row = {"sample_id": sample["sample_id"], "platform": sample["platform"], "canonical_locus_id": locus_id, "chr": locus["chr"], "start": locus["start"], "end": locus["end"], "motif": locus["primary_motif"], "consensus_status": outcome["status"], "consensus_allele1_length_bp": display_number(outcome["alleles"][0]) if outcome["alleles"] else MISSING, "consensus_allele2_length_bp": display_number(outcome["alleles"][1]) if len(outcome["alleles"]) > 1 else MISSING, "consensus_allele1_copy_number": copies[0] if copies else MISSING, "consensus_allele2_copy_number": copies[1] if len(copies) > 1 else MISSING, "allele1_supporting_callers": str(outcome["support"][0]) if outcome["support"] else MISSING, "allele2_supporting_callers": str(outcome["support"][1]) if len(outcome["support"]) > 1 else MISSING, "allele1_length_range_bp": ranges[0] if ranges else MISSING, "allele2_length_range_bp": ranges[1] if len(ranges) > 1 else MISSING, "number_eligible_callers": str(outcome["eligible"]), "number_callers_producing_call": str(outcome["called"]), "contributing_callers": ",".join(sorted({item["caller"] for item in outcome["contributors"]})) or MISSING, "discordance_reasons": ";".join(outcome["reasons"]) or MISSING, "caller_statuses": ";".join(f"{caller}:{status}" for caller, status in zip(callers, caller_statuses))}
+                    if consensus_writer is None:
+                        consensus_writer = csv.DictWriter(consensus_handle, fieldnames=list(row), delimiter="\t", lineterminator="\n")
+                        discordant_writer = csv.DictWriter(discordant_handle, fieldnames=list(row), delimiter="\t", lineterminator="\n")
+                        consensus_writer.writeheader()
+                        discordant_writer.writeheader()
+                    consensus_writer.writerow(row)
+                    status_counts[row["consensus_status"]] += 1
+                    vcf_data = [vcf_sample_value(row), row["consensus_status"], row["contributing_callers"],
+                                row["number_eligible_callers"], row["number_callers_producing_call"]]
+                    database.execute("INSERT INTO vcf_values VALUES (?, ?, ?)", (locus_id, sample["sample_id"], json.dumps(vcf_data)))
+                    summaries[locus_id][outcome["status"]] += 1
+                    if outcome["status"] not in {"concordant", "no_consensus"}:
+                        discordant_writer.writerow(row)
+            del by_key
+            database.commit()
+            locus_summary_rows = [{"canonical_locus_id": locus_id, "chr": loci[locus_id]["chr"], "start": loci[locus_id]["start"], "end": loci[locus_id]["end"], "motif": loci[locus_id]["primary_motif"], "concordant": count["concordant"], "discordant": count["discordant"], "insufficient_support": count["insufficient_support"], "no_consensus": count["no_consensus"], "ploidy_mismatch": count["ploidy_mismatch"]} for locus_id, count in sorted(summaries.items())]
+            write_gzip_tsv(args.output_dir / "locus_summary.tsv.gz", list(locus_summary_rows[0]) if locus_summary_rows else ["canonical_locus_id"], locus_summary_rows)
+            with (args.output_dir / "consensus.vcf").open("w") as vcf:
+                sample_ids = [sample["sample_id"] for sample in samples]
+                vcf.write(vcf_header(sample_ids))
+                for locus_id, locus in sorted(loci.items(), key=lambda item: vcf_locus_sort_key(item[1])):
+                    sample_values, statuses, contributors, eligible, called = [], [], set(), 0, 0
+                    results = {sample_id: json.loads(payload) for sample_id, payload in database.execute(
+                        "SELECT sample, payload FROM vcf_values WHERE locus = ?", (locus_id,))}
+                    for sample in samples:
+                        value, status, selected, eligible_count, called_count = results[sample["sample_id"]]
+                        sample_values.append(value)
+                        statuses.append(status)
+                        contributors.update([] if selected == MISSING else selected.split(","))
+                        eligible += int(eligible_count)
+                        called += int(called_count)
+                    summary_status = "concordant" if set(statuses) == {"concordant"} else "mixed"
+                    info = f"END={locus['end']};MOTIF={locus['primary_motif']};CALLERS={','.join(sorted(contributors)) or '.'};NELIG={eligible};NCALL={called};CSTATUS={summary_status}"
+                    vcf.write("\t".join([locus["chr"], str(int(locus["start"]) + 1), locus_id, "N", "<STR>", ".", "PASS", info, "GT:AL:CN:SC:DS:CS", *sample_values]) + "\n")
+            provenance = {"reference_build": build, "selected_callers": callers, "consensus_config": config, "normalization_inputs": [{"path": str(path), "sha256": sha256(path)} for path in args.normalized_files], "algorithm": {"diploid_assignment": "minimum total absolute allele-length difference with direct-order tie break", "statistic": config["consensus_statistic"], "sequence_consensus": "disabled; caller sequence representations are not declared comparable"}}
+            (args.output_dir / "provenance.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
+            (args.output_dir / "qc_report.md").write_text("# STRpadre consensus QC\n\n" + f"- Samples: {len(samples)}\n- Canonical loci: {len(loci)}\n- Selected callers: {', '.join(callers)}\n- Consensus statuses: {dict(sorted(status_counts.items()))}\n- Sequence-level consensus: disabled; see companion TSV for caller-specific sequences.\n")
+            (args.output_dir / "versions.yml").write_text(yaml.safe_dump({"consensus": {"script": "build_consensus.py", "algorithm_version": "1.0.0", "python": sys.version.split()[0]}}, sort_keys=False))
+    except (OSError, KeyError, TypeError, ValueError, ConsensusError, sqlite3.Error) as exc:
         print(f"CONSENSUS FAILURE: {exc}", file=sys.stderr)
         return 2
     return 0

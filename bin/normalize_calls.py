@@ -147,13 +147,22 @@ def canon_motif(motif: str) -> str:
     return min(rotations)
 
 
-def map_locus(caller: str, record: VcfRecord, loci: dict[str, dict[str, str]]) -> dict[str, str]:
+def locus_indices(caller: str, loci: dict[str, dict[str, str]]) -> tuple[dict, dict]:
+    by_id, by_coordinate = {}, {}
+    for row in loci.values():
+        for native_id in {row["locus_id"], row.get(f"{caller}_id", "")} - {"", MISSING}:
+            by_id.setdefault(native_id, []).append(row)
+        key = (row["chr"], int(row["start"]), int(row["end"]))
+        by_coordinate.setdefault(key, []).append(row)
+    return by_id, by_coordinate
+
+
+def map_locus(caller: str, record: VcfRecord, loci: dict[str, dict[str, str]], indices: tuple[dict, dict] | None = None) -> dict[str, str]:
     start, end, native_id, motif = native_coordinates(caller, record)
-    candidates = []
-    if native_id and native_id != MISSING:
-        candidates = [row for row in loci.values() if row.get(f"{caller}_id") == native_id or row["locus_id"] == native_id]
+    by_id, by_coordinate = indices if indices is not None else locus_indices(caller, loci)
+    candidates = by_id.get(native_id, []) if native_id and native_id != MISSING else []
     if not candidates:
-        candidates = [row for row in loci.values() if row["chr"] == record.chrom and int(row["start"]) == start and int(row["end"]) == end]
+        candidates = by_coordinate.get((record.chrom, start, end), [])
     if len(candidates) != 1:
         raise ParserError(f"{caller} VCF record {record.chrom}:{record.pos} cannot be mapped uniquely")
     locus = candidates[0]
@@ -348,30 +357,58 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def merge_medaka_haplotypes(previous: dict[str, str], current: dict[str, str], previous_record: VcfRecord, record: VcfRecord) -> dict[str, str]:
+    """Join Medaka's separate, complementary diploid haplotype records."""
+    names = [info_text(item, "rec") for item in (previous_record, record)]
+    haplotypes = [re.search(r"_hap([12])_", name) for name in names]
+    same_region = re.sub(r"_hap[12]_", "_hap_", names[0]) == re.sub(r"_hap[12]_", "_hap_", names[1])
+    if not (all(haplotypes) and {match[1] for match in haplotypes} == {"1", "2"}
+            and all(name.endswith("_ploidy2") for name in names) and same_region):
+        raise ParserError("More than one native VCF record mapped to a canonical locus")
+    allele_columns = {f"allele{index}_{field}" for index in (1, 2)
+                      for field in ("length_bp", "copy_number", "sequence")}
+    allele_columns.update(f"read_support_allele{index}" for index in (1, 2))
+    if any(previous[key] != current[key] for key in previous.keys() - allele_columns - {"call_status"}):
+        raise ParserError("Incompatible Medaka haplotype records mapped to a canonical locus")
+    merged = previous.copy()
+    for index in (1, 2):
+        present = [row for row in (previous, current) if row[f"allele{index}_length_bp"] != MISSING]
+        if len(present) != 1:
+            raise ParserError("Overlapping or missing Medaka haplotype calls at a canonical locus")
+        for column in (f"allele{index}_length_bp", f"allele{index}_copy_number", f"allele{index}_sequence", f"read_support_allele{index}"):
+            merged[column] = present[0][column]
+    merged["call_status"] = "filtered_call" if merged["filter_reasons"] != MISSING else "valid_call"
+    return merged
+
+
 def main() -> int:
     args = parse_args()
     try:
         loci, _ = load_manifest(args.locus_manifest)
+        indices = locus_indices(args.caller, loci)
         records = iter_vcf(args.vcf, args.sample_id)
         if args.caller == "strkit":
             records = (record for record in records if info_text(record, "VT") != "snv")
-        parsed = [
-            parse_record(
-                args.caller,
-                record,
-                map_locus(args.caller, record, loci),
-                args.sample_id,
-                args.platform,
-                args.source_vcf,
-            )
-            for record in records
-        ]
-        if len({row["canonical_locus_id"] for row in parsed}) != len(parsed):
-            raise ParserError("More than one native VCF record mapped to a canonical locus")
+        parsed, partial_medaka = {}, {}
+        for record in records:
+            row = parse_record(args.caller, record, map_locus(args.caller, record, loci, indices),
+                               args.sample_id, args.platform, args.source_vcf)
+            locus_id = row["canonical_locus_id"]
+            if locus_id in parsed:
+                if args.caller == "atarva" and parsed[locus_id] == row:
+                    # Overlapping ATaRVa windows can emit the same normalized call twice.
+                    continue
+                if args.caller == "medaka" and locus_id in partial_medaka:
+                    row = merge_medaka_haplotypes(parsed[locus_id], row, partial_medaka.pop(locus_id), record)
+                else:
+                    raise ParserError("More than one native VCF record mapped to a canonical locus")
+            elif args.caller == "medaka" and row["call_status"] in {"valid_no_call", "filtered_call"}:
+                partial_medaka[locus_id] = record
+            parsed[locus_id] = row
         with gzip.open(args.output, "wt", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=NORMALIZED_COLUMNS, delimiter="\t", lineterminator="\n")
             writer.writeheader()
-            writer.writerows(parsed)
+            writer.writerows(parsed.values())
         args.versions.write_text(yaml.safe_dump({"normalizer": {"caller": args.caller, "parser_schema_version": PARSER_SCHEMA_VERSION, "python": sys.version.split()[0]}}, sort_keys=False))
     except (OSError, ParserError, ValueError) as exc:
         print(f"NORMALIZATION FAILURE [{args.caller}/{args.sample_id}]: {exc}", file=sys.stderr)

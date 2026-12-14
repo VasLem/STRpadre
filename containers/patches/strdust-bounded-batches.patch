@@ -1,0 +1,92 @@
+diff --git a/src/batching.rs b/src/batching.rs
+index ff39a0d..c9ca52a 100644
+--- a/src/batching.rs
++++ b/src/batching.rs
+@@ -1,6 +1,9 @@
+ use crate::repeats::RepeatInterval;
+ use std::collections::HashMap;
+ 
++const MAX_BATCH_SPAN: u32 = 100_000;
++const MAX_BATCH_TARGETS: usize = 256;
++
+ /// Represents a batch of nearby repeats to be processed together
+ /// Batches are created within chromosome boundaries and within distance threshold
+ #[derive(Clone)]
+@@ -22,8 +25,9 @@ impl Batch {
+             .map(|r| r.start.saturating_sub(10))
+             .unwrap_or(0);
+         let end = repeats
+-            .last()
++            .iter()
+             .map(|r| r.end.saturating_add(10))
++            .max()
+             .unwrap_or(0);
+         Self { chromosome, start, end, repeats }
+     }
+@@ -64,8 +68,14 @@ pub fn create_batches(repeats: Vec<RepeatInterval>, batch_distance_threshold: u3
+ 
+         for repeat in chrom_repeats {
+             // Check if this repeat should be added to current batch or start a new batch
+-            let should_batch =
+-                !current_batch.is_empty() && repeat.start <= current_end + batch_distance_threshold;
++            let batch_start = current_batch.first()
++                .map(|r: &RepeatInterval| r.start.saturating_sub(10))
++                .unwrap_or(0);
++            let next_end = std::cmp::max(current_end, repeat.end.saturating_add(10));
++            let should_batch = !current_batch.is_empty()
++                && repeat.start <= current_end.saturating_add(batch_distance_threshold)
++                && current_batch.len() < MAX_BATCH_TARGETS
++                && next_end.saturating_sub(batch_start) <= MAX_BATCH_SPAN;
+ 
+             if should_batch {
+                 // Add to current batch and extend the region
+@@ -95,3 +105,49 @@ pub fn create_batches(repeats: Vec<RepeatInterval>, batch_distance_threshold: u3
+ 
+     all_batches
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn repeat(start: u32, end: u32) -> RepeatInterval {
++        RepeatInterval { chrom: "chr1".to_string(), start, end, created: None }
++    }
++
++    #[test]
++    fn bounds_dense_target_batches_without_dropping_targets() {
++        let repeats: Vec<_> = (0..2000).map(|i| repeat(i * 100, i * 100 + 30)).collect();
++        let batches = create_batches(repeats, 10_000);
++        assert_eq!(batches.iter().map(|b| b.repeats.len()).sum::<usize>(), 2000);
++        for batch in batches {
++            assert!(batch.repeats.len() <= MAX_BATCH_TARGETS);
++            assert!(batch.end - batch.start <= MAX_BATCH_SPAN);
++            for target in batch.repeats {
++                assert!(batch.start <= target.start && batch.end >= target.end);
++            }
++        }
++    }
++
++    #[test]
++    fn bounds_transitively_connected_batch_spans() {
++        let repeats = (0..45).map(|i| repeat(i * 9000, i * 9000 + 1000)).collect();
++        let batches = create_batches(repeats, 10_000);
++        assert!(batches.len() > 1);
++        assert_eq!(batches.iter().map(|b| b.repeats.len()).sum::<usize>(), 45);
++        assert!(batches.iter().all(|b| b.end - b.start <= MAX_BATCH_SPAN));
++    }
++
++    #[test]
++    fn fetches_the_full_span_of_nested_targets() {
++        let batches = create_batches(vec![repeat(100, 5000), repeat(200, 210)], 10_000);
++        assert_eq!(batches.len(), 1);
++        assert_eq!((batches[0].start, batches[0].end), (90, 5010));
++    }
++
++    #[test]
++    fn retains_single_loci_longer_than_the_batch_span_limit() {
++        let batches = create_batches(vec![repeat(100, 200_000)], 10_000);
++        assert_eq!(batches[0].repeats.len(), 1);
++        assert_eq!(batches[0].end, 200_010);
++    }
++}
