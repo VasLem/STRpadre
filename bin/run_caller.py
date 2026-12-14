@@ -237,7 +237,7 @@ def build_command(caller: str, config: dict[str, Any], ns: argparse.Namespace, o
         if haploid:
             append_if(command, "--haploid-chrs", ",".join(haploid))
         if not option(config, "use_lb_tags", False):
-            command.append("--lib-from-samp")
+            command.extend(["--bam-samps", ns.sample_id, "--lib-from-samp"])
         command.extend(extra)
         return command, raw_vcf, False
     if caller == "atarva":

@@ -10,6 +10,8 @@ import yaml
 
 import validate_inputs
 
+SCHEMAS_DIR = Path(__file__).parents[1] / "schemas"
+
 
 def caller_config(caller: str, build: str = "test-build") -> dict:
     versions = {
@@ -114,7 +116,7 @@ def test_unsafe_extra_argument_is_rejected(tmp_path: Path) -> None:
     config["additional_args"] = [";rm"]
     path = tmp_path / "config.yml"; path.write_text(yaml.safe_dump(config))
     try:
-        validate_inputs.validate_caller_config("strdust", path, path)
+        validate_inputs.validate_caller_config("strdust", path, path, SCHEMAS_DIR)
     except validate_inputs.ValidationError as error:
         assert error
     else:
@@ -126,7 +128,7 @@ def test_caller_config_reference_build_is_optional(tmp_path: Path) -> None:
     del config["reference_build"]
     path = tmp_path / "config.yml"
     path.write_text(yaml.safe_dump(config))
-    validate_inputs.validate_caller_config("strdust", path, path)
+    validate_inputs.validate_caller_config("strdust", path, path, SCHEMAS_DIR)
 
 
 
@@ -138,7 +140,7 @@ def test_caller_config_native_catalog_is_optional(tmp_path):
     catalog_path = tmp_path / 'strdust.bed'
     catalog_path.touch()
 
-    validate_inputs.validate_caller_config('strdust', config_path, catalog_path)
+    validate_inputs.validate_caller_config('strdust', config_path, catalog_path, SCHEMAS_DIR)
 
 def test_sex_aware_preflight_requires_sex_for_sex_chromosome_loci() -> None:
     policy = {
@@ -163,4 +165,4 @@ def test_default_sex_aware_caller_configs_match_schema() -> None:
     root = Path(__file__).parents[1]
     for name in ("longtr", "strdust"):
         path = root / "configs" / f"{name}.yml"
-        validate_inputs.validate_schema(yaml.safe_load(path.read_text()), "caller.schema.json", path)
+        validate_inputs.validate_schema(yaml.safe_load(path.read_text()), "caller.schema.json", path, SCHEMAS_DIR)

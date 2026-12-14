@@ -28,6 +28,6 @@ options:
   phased_bam: false
   output_filters: true
   haploid_chromosomes: []
-  # Default: treat each input sample as one library; avoids requiring @RG LB tags.
+  # Default: use the samplesheet ID as one sample/library; @RG SM/LB tags are not required.
   # Set true only when every read group has a valid LB tag and library-aware calling is wanted.
   use_lb_tags: false

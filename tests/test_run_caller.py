@@ -26,11 +26,15 @@ def longtr_command(options: dict) -> list[str]:
 
 
 def test_longtr_uses_sample_as_library_by_default() -> None:
-    assert "--lib-from-samp" in longtr_command({})
+    command = longtr_command({})
+    assert "--lib-from-samp" in command
+    assert command[command.index("--bam-samps") + 1] == "SAMPLE"
 
 
 def test_longtr_can_use_read_group_library_tags() -> None:
-    assert "--lib-from-samp" not in longtr_command({"use_lb_tags": True})
+    command = longtr_command({"use_lb_tags": True})
+    assert "--lib-from-samp" not in command
+    assert "--bam-samps" not in command
 
 def test_longtr_missing_dflankindel_header_is_repaired(tmp_path: Path) -> None:
     raw_vcf = tmp_path / "calls.original.vcf.gz"
