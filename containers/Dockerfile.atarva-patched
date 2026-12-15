@@ -1,0 +1,14 @@
+FROM daleannear/strpadre:atarva-0.7.1-r1
+
+LABEL org.opencontainers.image.version="0.7.1+strpadre.1" \
+      org.opencontainers.image.description="ATaRVa 0.7.1 with exclusive locus partition ownership"
+
+USER root
+COPY containers/patches/atarva-partition-loci.patch /tmp/atarva-partition-loci.patch
+RUN apt-get update && apt-get install --yes --no-install-recommends patch \
+    && rm -rf /var/lib/apt/lists/* \
+    && site_dir=$(micromamba run --name base python -c 'import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec("ATARVA").origin).parent.parent)') \
+    && patch --batch --forward -p1 -d "$site_dir" < /tmp/atarva-partition-loci.patch \
+    && micromamba run --name base atarva --version
+USER $MAMBA_USER
+WORKDIR /work
