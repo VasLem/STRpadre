@@ -345,7 +345,7 @@ def main() -> int:
                     summaries[locus_id][outcome["status"]] += 1
                     if outcome["status"] not in {"concordant", "no_consensus"}:
                         discordant_writer.writerow(row)
-            del by_key
+                del by_key
             database.commit()
             locus_summary_rows = [{"canonical_locus_id": locus_id, "chr": loci[locus_id]["chr"], "start": loci[locus_id]["start"], "end": loci[locus_id]["end"], "motif": loci[locus_id]["primary_motif"], "concordant": count["concordant"], "discordant": count["discordant"], "insufficient_support": count["insufficient_support"], "no_consensus": count["no_consensus"], "ploidy_mismatch": count["ploidy_mismatch"]} for locus_id, count in sorted(summaries.items())]
             write_gzip_tsv(args.output_dir / "locus_summary.tsv.gz", list(locus_summary_rows[0]) if locus_summary_rows else ["canonical_locus_id"], locus_summary_rows)
