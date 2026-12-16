@@ -168,6 +168,10 @@ workflow STRpadre {
         pending: true
     }
     allNormalizedReused = callRequests.map { it -> it.normalizedComplete }.collect().map { it -> it.every() }
+    reusedNative = callSources.raw.combine(validationGate).map { request, _gate -> request }
+    reusedNormalized = callSources.normalized.combine(validationGate).map { request, _gate ->
+        tuple(request.sample[0], request.sample[1], request.normalizedFile)
+    }
 
     TRGT(callSources.pending.filter { it -> it.caller == 'trgt' }.map { it -> it.sample }
         .combine(validationGate).combine(trgtCatalog).combine(referenceAssets)
@@ -201,22 +205,22 @@ workflow STRpadre {
         }, outdir)
 
     NORMALIZE_TRGT(TRGT.out.calls
-        .mix(callSources.raw.filter { it -> it.caller == 'trgt' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
+        .mix(reusedNative.filter { it -> it.caller == 'trgt' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
         .combine(locus_manifest), outdir)
     NORMALIZE_LONGTR(LONGTR.out.calls
-        .mix(callSources.raw.filter { it -> it.caller == 'longtr' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
+        .mix(reusedNative.filter { it -> it.caller == 'longtr' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
         .combine(locus_manifest), outdir)
     NORMALIZE_ATARVA(ATARVA.out.calls
-        .mix(callSources.raw.filter { it -> it.caller == 'atarva' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
+        .mix(reusedNative.filter { it -> it.caller == 'atarva' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
         .combine(locus_manifest), outdir)
     NORMALIZE_STRDUST(STRDUST.out.calls
-        .mix(callSources.raw.filter { it -> it.caller == 'strdust' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
+        .mix(reusedNative.filter { it -> it.caller == 'strdust' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
         .combine(locus_manifest), outdir)
     NORMALIZE_STRKIT(STRKIT.out.calls
-        .mix(callSources.raw.filter { it -> it.caller == 'strkit' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
+        .mix(reusedNative.filter { it -> it.caller == 'strkit' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
         .combine(locus_manifest), outdir)
     NORMALIZE_MEDAKA(MEDAKA.out.calls
-        .mix(callSources.raw.filter { it -> it.caller == 'medaka' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
+        .mix(reusedNative.filter { it -> it.caller == 'medaka' }.map { it -> tuple(it.sample[0], it.sample[1], it.nativeDir) })
         .combine(locus_manifest), outdir)
 
     normalized = NORMALIZE_TRGT.out.calls
@@ -225,7 +229,7 @@ workflow STRpadre {
         .mix(NORMALIZE_STRDUST.out.calls)
         .mix(NORMALIZE_STRKIT.out.calls)
         .mix(NORMALIZE_MEDAKA.out.calls)
-        .mix(callSources.normalized.map { it -> tuple(it.sample[0], it.sample[1], it.normalizedFile) })
+        .mix(reusedNormalized)
     consensusAssets = locus_manifest.combine(samplesheet)
         .map { manifest, sampleSheet -> tuple(manifest, sampleSheet, consensusConfig, callers.join(',')) }
     publishedConsensus = file("${outdir}/consensus/consensus")
