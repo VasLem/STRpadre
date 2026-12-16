@@ -17,7 +17,13 @@ process STRDUST {
     run_caller.py --caller strdust --sample-id '${sample_id}' --platform '${platform}' \\
       --alignment '${alignment}' --alignment-index '${alignment_index}' --reference '${reference}' \\
       --catalog '${catalog}' --config '${config}' --sex '${sex}' --ploidy '${ploidy}' \\
-      --output-dir '${sample_id}.strdust.native'
+      --output-dir '${sample_id}.strdust.native' || {
+        status=\$?
+        if [ -f '${sample_id}.strdust.native/caller.stderr.log' ]; then
+          cat '${sample_id}.strdust.native/caller.stderr.log' >&2 || true
+        fi
+        exit \$status
+      }
     """
 
     stub:
