@@ -328,8 +328,23 @@ nextflow run main.nf -profile docker \
 For a mixed HiFi/ONT cohort, the same caller list is valid: TRGT runs on the HiFi
 rows only, and the caller matrix records TRGT as not applicable for ONT rows.
 
-<code>-resume</code> reuses work only when inputs, code, configuration, and container
-identity match. Resource defaults are process labels in
+STRpadre also checks published outputs under <code>outdir</code> on ordinary runs,
+without requiring <code>-resume</code>. Complete normalized table/version pairs
+are reused per sample and caller. Otherwise, a complete native VCF, index,
+<code>command.json</code> and <code>versions.yml</code> are reused for normalization;
+only missing or incomplete caller bundles are called again. Complete catalogs
+and validation outputs are reused as well.
+
+Consensus is rebuilt whenever normalized calls are regenerated, any consensus
+output is missing or empty, or its saved caller/input list differs from the
+current cohort. Otherwise the existing consensus directory is emitted. These
+are existence-based checks: they assume the same inputs and settings under
+<code>outdir</code>. To apply changed references, manifests, sample metadata,
+caller options or container versions, use a new output directory or remove the
+affected published outputs and their downstream results.
+
+<code>-resume</code> additionally reuses Nextflow work-directory tasks when their
+inputs, code, configuration, and container identity match. Resource defaults are process labels in
 [nextflow.config](nextflow.config); use an institutional Nextflow profile to adjust
 them. Do not change a caller's <code>threads</code> setting without consulting that
 caller's documentation - LongTR is deliberately fixed at one calling thread.
